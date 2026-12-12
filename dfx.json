@@ -1,0 +1,32 @@
+{
+  "canisters": {
+    "signer": {
+      "candid": "signer.did",
+      "package": "signer",
+      "type": "custom",
+      "build": [
+        "cargo build --release --target wasm32-unknown-unknown --manifest-path Cargo.toml"
+      ],
+      "wasm": "target/wasm32-unknown-unknown/release/signer.wasm",
+      "metadata": [
+        {
+          "name": "candid:service"
+        }
+      ]
+    }
+  },
+  "defaults": {
+    "build": {
+      "args": "",
+      "packtool": ""
+    }
+  },
+  "output_env_file": ".env",
+  "version": 1,
+  "networks": {
+    "ic": {
+      "providers": ["https://icp-api.io"],
+      "type": "persistent"
+    }
+  }
+}

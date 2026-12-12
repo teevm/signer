@@ -2,3 +2,4 @@
 **/*.wasm
 .dfx
 .icp
+.env

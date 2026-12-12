@@ -1,0 +1,17 @@
+---
+description: pstack per-role model choices (overrides skill defaults)
+alwaysApply: true
+---
+# pstack model configuration. One line per role. Delete a line to fall back to the skill default.
+# `inherit-parent` or `auto` as a value: the role runs on the parent chat model (omit Task `model` and spawn `generalPurpose`). Alias entries in a panel list still count toward its fan-out.
+# defaults: 3
+# budget: large (xhigh)
+feature, refactoring: grok-4.7-xhigh
+bug-fix: grok-4.7-xhigh
+perf-issue: grok-4.7-xhigh
+hillclimb: grok-4.7-xhigh
+judgment and prose: gemini-4-neon-xhigh
+arena runners: gemini-4-neon-high, gemini-4-neon-high, gemini-4-neon-xhigh
+arena cross-judge pool: gemini-4-neon-high, gemini-4-neon-xhigh
+swarm workers: grok-4.7-xhigh
+interrogate reviewers: gemini-4-neon-high, gemini-4-neon-high, gemini-4-neon-xhigh
