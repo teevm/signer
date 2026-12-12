@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 candid = "=0.10.41"
 ic-cdk = "=0.20.3"
+ic-cdk-management-canister = "=0.3.0"
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_bytes = "=0.11.19"
 

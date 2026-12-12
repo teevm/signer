@@ -6,6 +6,7 @@ pub const MAX_IDENTIFIER_LEN: usize = 128;
 pub const DIGEST_LEN: usize = 32;
 
 mod derive;
+mod schnorr;
 mod key_names {
     include!(concat!(env!("OUT_DIR"), "/key_names.rs"));
 }
@@ -124,27 +125,25 @@ fn message_caller() -> Principal {
 }
 
 #[ic_cdk::update]
-fn sign(args: SignArgs) -> SignResult {
+async fn sign(args: SignArgs) -> SignResult {
     let request = match parse_sign_args(message_caller(), &args) {
         Ok(request) => request,
         Err(fail) => fail.reject(),
     };
     let identifier = request.identifier.as_bytes();
     match request.scheme {
-        Scheme::SchnorrSecp256k1 => sign_schnorr(
-            derive::schnorr_derivation_path(&request.caller, identifier),
-            request.digest,
-        ),
+        Scheme::SchnorrSecp256k1 => {
+            let path = derive::schnorr_derivation_path(&request.caller, identifier);
+            match schnorr::sign(path, &request.digest).await {
+                Ok(result) => result,
+                Err(message) => ic_cdk::trap(format!("signing: {message}")),
+            }
+        }
         Scheme::FnDsa1024V040 => {
             let derived = derive::fn_dsa_derivation(&request.caller, identifier);
             sign_fn_dsa(derived, request.digest)
         }
     }
-}
-
-fn sign_schnorr(path: Vec<Vec<u8>>, digest: Digest) -> SignResult {
-    let _ = (path, digest);
-    Fail::Unimplemented.reject()
 }
 
 fn sign_fn_dsa(derived: derive::FnDsaDerivation, digest: Digest) -> SignResult {
@@ -153,21 +152,21 @@ fn sign_fn_dsa(derived: derive::FnDsaDerivation, digest: Digest) -> SignResult {
 }
 
 #[ic_cdk::update]
-fn schnorr_public_key(identifier: ByteBuf) -> ByteBuf {
+async fn schnorr_public_key(identifier: ByteBuf) -> ByteBuf {
     let caller = message_caller();
     let identifier = match parse_caller(caller).and_then(|()| parse_identifier(&identifier)) {
         Ok(identifier) => identifier,
         Err(fail) => fail.reject(),
     };
-    schnorr_public_key_at(derive::schnorr_derivation_path(
+    match schnorr::public_key(derive::schnorr_derivation_path(
         &caller,
         identifier.as_bytes(),
     ))
-}
-
-fn schnorr_public_key_at(path: Vec<Vec<u8>>) -> ByteBuf {
-    let _ = path;
-    Fail::Unimplemented.reject()
+    .await
+    {
+        Ok(key) => key,
+        Err(message) => ic_cdk::trap(format!("signing: {message}")),
+    }
 }
 
 #[ic_cdk::update]
