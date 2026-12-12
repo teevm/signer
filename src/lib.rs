@@ -6,6 +6,7 @@ pub const MAX_IDENTIFIER_LEN: usize = 128;
 pub const DIGEST_LEN: usize = 32;
 
 mod derive;
+mod fndsa;
 mod schnorr;
 mod key_names {
     include!(concat!(env!("OUT_DIR"), "/key_names.rs"));
@@ -68,7 +69,6 @@ pub enum Fail {
     Cycles,
     Floor,
     Signing,
-    Unimplemented,
 }
 
 impl Fail {
@@ -80,7 +80,6 @@ impl Fail {
             Self::Cycles => "cycles",
             Self::Floor => "floor",
             Self::Signing => "signing",
-            Self::Unimplemented => "unimplemented",
         }
     }
 
@@ -136,19 +135,17 @@ async fn sign(args: SignArgs) -> SignResult {
             let path = derive::schnorr_derivation_path(&request.caller, identifier);
             match schnorr::sign(path, &request.digest).await {
                 Ok(result) => result,
-                Err(message) => ic_cdk::trap(format!("signing: {message}")),
+                Err(message) => trap_signing(message),
             }
         }
         Scheme::FnDsa1024V040 => {
             let derived = derive::fn_dsa_derivation(&request.caller, identifier);
-            sign_fn_dsa(derived, request.digest)
+            match fndsa::sign(derived, &request.digest).await {
+                Ok(result) => result,
+                Err(message) => trap_signing(message),
+            }
         }
     }
-}
-
-fn sign_fn_dsa(derived: derive::FnDsaDerivation, digest: Digest) -> SignResult {
-    let _ = (derived.context, derived.input, digest);
-    Fail::Unimplemented.reject()
 }
 
 #[ic_cdk::update]
@@ -165,23 +162,25 @@ async fn schnorr_public_key(identifier: ByteBuf) -> ByteBuf {
     .await
     {
         Ok(key) => key,
-        Err(message) => ic_cdk::trap(format!("signing: {message}")),
+        Err(message) => trap_signing(message),
     }
 }
 
 #[ic_cdk::update]
-fn fn_dsa_public_key(identifier: ByteBuf) -> ByteBuf {
+async fn fn_dsa_public_key(identifier: ByteBuf) -> ByteBuf {
     let caller = message_caller();
     let identifier = match parse_caller(caller).and_then(|()| parse_identifier(&identifier)) {
         Ok(identifier) => identifier,
         Err(fail) => fail.reject(),
     };
-    fn_dsa_public_key_at(derive::fn_dsa_derivation(&caller, identifier.as_bytes()))
+    match fndsa::public_key(derive::fn_dsa_derivation(&caller, identifier.as_bytes())).await {
+        Ok(key) => key,
+        Err(message) => trap_signing(message),
+    }
 }
 
-fn fn_dsa_public_key_at(derived: derive::FnDsaDerivation) -> ByteBuf {
-    let _ = (derived.context, derived.input);
-    Fail::Unimplemented.reject()
+fn trap_signing(message: String) -> ! {
+    ic_cdk::trap(format!("signing: {message}"));
 }
 
 #[cfg(test)]

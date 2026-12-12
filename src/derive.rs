@@ -2,6 +2,7 @@ use candid::Principal;
 
 pub const SCHNORR_DOMAIN: &[u8] = b"teevm/signer/v0";
 pub const VETKD_CONTEXT: &[u8] = b"teevm/signer/v0/fn-dsa-1024-v0-4-0";
+pub const SEED_DOMAIN: &str = "teevm/signer/v0/fn-dsa-1024-v0-4-0/seed";
 
 pub fn schnorr_derivation_path(caller: &Principal, identifier: &[u8]) -> Vec<Vec<u8>> {
     vec![

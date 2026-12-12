@@ -11,10 +11,20 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 candid = "=0.10.41"
+fn-dsa = "=0.4.0"
 ic-cdk = "=0.20.3"
 ic-cdk-management-canister = "=0.3.0"
+ic-vetkeys = "=0.9.0"
+rand_chacha = "=0.3.1"
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_bytes = "=0.11.19"
+zeroize = { version = "=1.9.2", features = ["alloc"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+ic-dummy-getrandom-for-wasm = "=0.1.0"
+
+[dev-dependencies]
+fn-dsa-vrfy = "=0.4.0"
 
 [profile.release]
 lto = true
