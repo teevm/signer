@@ -4,7 +4,7 @@ use ic_cdk_management_canister::{
 };
 use serde_bytes::ByteBuf;
 
-use crate::{Digest, Fail, SignResult, SCHNORR_KEY_NAME};
+use crate::{Digest, Fail, SignError, SignResult, SCHNORR_KEY_NAME};
 
 pub fn x_only_public_key(sec1: &[u8]) -> Result<[u8; 32], Fail> {
     if sec1.len() != 33 || (sec1[0] != 0x02 && sec1[0] != 0x03) {
@@ -22,24 +22,24 @@ fn key_id() -> SchnorrKeyId {
     }
 }
 
-pub async fn public_key(path: Vec<Vec<u8>>) -> Result<ByteBuf, String> {
+pub async fn public_key(path: Vec<Vec<u8>>) -> Result<ByteBuf, SignError> {
     let result = schnorr_public_key(&SchnorrPublicKeyArgs {
         canister_id: None,
         derivation_path: path,
         key_id: key_id(),
     })
     .await
-    .map_err(|err| err.to_string())?;
+    .map_err(|err| SignError::Call(err.to_string()))?;
     let key = x_only_public_key(&result.public_key).map_err(|_| {
-        format!(
+        SignError::Call(format!(
             "expected a 33-byte SEC1 key, got {}",
             result.public_key.len()
-        )
+        ))
     })?;
     Ok(ByteBuf::from(key.to_vec()))
 }
 
-pub async fn sign(path: Vec<Vec<u8>>, digest: &Digest) -> Result<SignResult, String> {
+pub async fn sign(path: Vec<Vec<u8>>, digest: &Digest) -> Result<SignResult, SignError> {
     let public_key = public_key(path.clone()).await?;
     let args = SignWithSchnorrArgs {
         message: digest.as_bytes().to_vec(),
@@ -49,9 +49,12 @@ pub async fn sign(path: Vec<Vec<u8>>, digest: &Digest) -> Result<SignResult, Str
     };
     let signed = sign_with_schnorr(&args)
         .await
-        .map_err(|err| err.to_string())?;
+        .map_err(|err| SignError::Call(err.to_string()))?;
     if signed.signature.len() != 64 {
-        return Err(format!("signature length {}", signed.signature.len()));
+        return Err(SignError::Call(format!(
+            "signature length {}",
+            signed.signature.len()
+        )));
     }
     Ok(SignResult {
         public_key,

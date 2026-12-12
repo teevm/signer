@@ -1,8 +1,41 @@
+type HttpRequest = record {
+  url : text;
+  method : text;
+  body : blob;
+  headers : vec record { text; text };
+  certificate_version : opt nat16;
+};
+type HttpResponse = record {
+  body : blob;
+  headers : vec record { text; text };
+  upgrade : opt bool;
+  status_code : nat16;
+};
+type InitArgs = record {
+  alternative_origins : opt vec text;
+  credits_ledger : principal;
+  cycles_ledger : opt principal;
+};
+type Payment = variant { credits; "attached-cycles"; "cycles-ledger" };
+type Prices = record {
+  schnorr_sign : nat64;
+  fn_dsa_sign : nat64;
+  fn_dsa_public_key : nat64;
+};
+type PublicKeyArgs = record { identifier : blob; payment : Payment };
 type Scheme = variant { "fn-dsa-1024-v0-4-0"; "schnorr-secp256k1" };
-type SignArgs = record { scheme : Scheme; digest : blob; identifier : blob };
+type SignArgs = record {
+  scheme : Scheme;
+  digest : blob;
+  identifier : blob;
+  payment : Payment;
+};
 type SignResult = record { signature : blob; public_key : blob };
-service : {
-  fn_dsa_public_key : (blob) -> (blob);
+service : (InitArgs) -> {
+  derivation_origin : () -> (text) query;
+  fn_dsa_public_key : (PublicKeyArgs) -> (blob);
+  http_request : (HttpRequest) -> (HttpResponse) query;
+  prices : () -> (Prices) query;
   schnorr_public_key : (blob) -> (blob);
   sign : (SignArgs) -> (SignResult);
 }

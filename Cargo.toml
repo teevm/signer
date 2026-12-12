@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 candid = "=0.10.41"
 fn-dsa = "=0.4.0"
 ic-cdk = "=0.20.3"
+ic-http-certification = "=3.0.0"
 ic-cdk-management-canister = "=0.3.0"
 ic-vetkeys = "=0.9.0"
 rand_chacha = "=0.3.1"
@@ -25,6 +26,8 @@ ic-dummy-getrandom-for-wasm = "=0.1.0"
 
 [dev-dependencies]
 fn-dsa-vrfy = "=0.4.0"
+k256 = { version = "=0.14.0", default-features = false, features = ["schnorr"] }
+pocket-ic = "=16.1.0"
 
 [profile.release]
 lto = true

@@ -18,7 +18,7 @@ use serde_bytes::ByteBuf;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::derive::{FnDsaDerivation, SEED_DOMAIN};
-use crate::{Digest, SignResult, VETKD_KEY_NAME};
+use crate::{Digest, SignError, SignResult, VETKD_KEY_NAME};
 
 const PUBLIC_KEY_LEN: usize = 1793;
 const SIGNATURE_LEN: usize = 1280;
@@ -134,8 +134,10 @@ fn key_id() -> VetKDKeyId {
     }
 }
 
-async fn open(derived: FnDsaDerivation) -> Result<Opened, String> {
-    let rand = raw_rand().await.map_err(|err| err.to_string())?;
+async fn open(derived: FnDsaDerivation) -> Result<Opened, SignError> {
+    let rand = raw_rand()
+        .await
+        .map_err(|err| SignError::Call(err.to_string()))?;
     let id = key_id();
     let derived_public = vetkd_public_key(&VetKDPublicKeyArgs {
         canister_id: None,
@@ -143,8 +145,8 @@ async fn open(derived: FnDsaDerivation) -> Result<Opened, String> {
         key_id: id.clone(),
     })
     .await
-    .map_err(|err| err.to_string())?;
-    let transport = TransportSecretKey::from_seed(rand)?;
+    .map_err(|err| SignError::Call(err.to_string()))?;
+    let transport = TransportSecretKey::from_seed(rand).map_err(SignError::Call)?;
     let encrypted = vetkd_derive_key(&VetKDDeriveKeyArgs {
         input: derived.input.clone(),
         context: derived.context.to_vec(),
@@ -152,13 +154,14 @@ async fn open(derived: FnDsaDerivation) -> Result<Opened, String> {
         key_id: id,
     })
     .await
-    .map_err(|err| err.to_string())?;
+    .map_err(|err| SignError::Call(err.to_string()))?;
     decrypt_and_open(
         transport,
         &derived_public.public_key,
         &encrypted.encrypted_key,
         &derived.input,
     )
+    .map_err(SignError::Call)
 }
 
 fn decrypt_and_open(
@@ -175,21 +178,21 @@ fn decrypt_and_open(
     opened_from_vetkey(vetkey)
 }
 
-pub async fn public_key(derived: FnDsaDerivation) -> Result<ByteBuf, String> {
+pub async fn public_key(derived: FnDsaDerivation) -> Result<ByteBuf, SignError> {
     let mut opened = open(derived).await?;
     let public_key = mem::take(&mut opened.public_key);
     drop(opened);
     Ok(ByteBuf::from(public_key))
 }
 
-pub async fn sign(derived: FnDsaDerivation, digest: &Digest) -> Result<SignResult, String> {
+pub async fn sign(derived: FnDsaDerivation, digest: &Digest) -> Result<SignResult, SignError> {
     let mut opened = open(derived).await?;
     let signature = opened.sign_digest(digest.as_bytes());
     let public_key = mem::take(&mut opened.public_key);
     drop(opened);
     Ok(SignResult {
         public_key: ByteBuf::from(public_key),
-        signature: ByteBuf::from(signature?),
+        signature: ByteBuf::from(signature.map_err(SignError::Call)?),
     })
 }
 
