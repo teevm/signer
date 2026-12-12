@@ -1,0 +1,8 @@
+type Scheme = variant { "fn-dsa-1024-v0-4-0"; "schnorr-secp256k1" };
+type SignArgs = record { scheme : Scheme; digest : blob; identifier : blob };
+type SignResult = record { signature : blob; public_key : blob };
+service : {
+  fn_dsa_public_key : (blob) -> (blob);
+  schnorr_public_key : (blob) -> (blob);
+  sign : (SignArgs) -> (SignResult);
+}

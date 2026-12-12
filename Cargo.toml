@@ -1,0 +1,22 @@
+[package]
+name = "signer"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "ICP canister that derives Schnorr and FN-DSA signing keys"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+candid = "=0.10.41"
+ic-cdk = "=0.20.3"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_bytes = "=0.11.19"
+
+[profile.release]
+lto = true
+opt-level = "s"
+codegen-units = 1
+strip = "symbols"
