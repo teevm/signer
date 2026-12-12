@@ -1,0 +1,13 @@
+[package]
+name = "forwarder"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+candid = "=0.10.41"
+ic-cdk = "=0.20.3"
+serde_bytes = "=0.11.19"
