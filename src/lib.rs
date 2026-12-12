@@ -5,6 +5,7 @@ use serde_bytes::ByteBuf;
 pub const MAX_IDENTIFIER_LEN: usize = 128;
 pub const DIGEST_LEN: usize = 32;
 
+mod derive;
 mod key_names {
     include!(concat!(env!("OUT_DIR"), "/key_names.rs"));
 }
@@ -124,26 +125,64 @@ fn message_caller() -> Principal {
 
 #[ic_cdk::update]
 fn sign(args: SignArgs) -> SignResult {
-    match parse_sign_args(message_caller(), &args) {
-        Ok(_request) => Fail::Unimplemented.reject(),
+    let request = match parse_sign_args(message_caller(), &args) {
+        Ok(request) => request,
         Err(fail) => fail.reject(),
+    };
+    let identifier = request.identifier.as_bytes();
+    match request.scheme {
+        Scheme::SchnorrSecp256k1 => sign_schnorr(
+            derive::schnorr_derivation_path(&request.caller, identifier),
+            request.digest,
+        ),
+        Scheme::FnDsa1024V040 => {
+            let derived = derive::fn_dsa_derivation(&request.caller, identifier);
+            sign_fn_dsa(derived, request.digest)
+        }
     }
+}
+
+fn sign_schnorr(path: Vec<Vec<u8>>, digest: Digest) -> SignResult {
+    let _ = (path, digest);
+    Fail::Unimplemented.reject()
+}
+
+fn sign_fn_dsa(derived: derive::FnDsaDerivation, digest: Digest) -> SignResult {
+    let _ = (derived.context, derived.input, digest);
+    Fail::Unimplemented.reject()
 }
 
 #[ic_cdk::update]
 fn schnorr_public_key(identifier: ByteBuf) -> ByteBuf {
-    match parse_caller(message_caller()).and_then(|()| parse_identifier(&identifier)) {
-        Ok(_identifier) => Fail::Unimplemented.reject(),
+    let caller = message_caller();
+    let identifier = match parse_caller(caller).and_then(|()| parse_identifier(&identifier)) {
+        Ok(identifier) => identifier,
         Err(fail) => fail.reject(),
-    }
+    };
+    schnorr_public_key_at(derive::schnorr_derivation_path(
+        &caller,
+        identifier.as_bytes(),
+    ))
+}
+
+fn schnorr_public_key_at(path: Vec<Vec<u8>>) -> ByteBuf {
+    let _ = path;
+    Fail::Unimplemented.reject()
 }
 
 #[ic_cdk::update]
 fn fn_dsa_public_key(identifier: ByteBuf) -> ByteBuf {
-    match parse_caller(message_caller()).and_then(|()| parse_identifier(&identifier)) {
-        Ok(_identifier) => Fail::Unimplemented.reject(),
+    let caller = message_caller();
+    let identifier = match parse_caller(caller).and_then(|()| parse_identifier(&identifier)) {
+        Ok(identifier) => identifier,
         Err(fail) => fail.reject(),
-    }
+    };
+    fn_dsa_public_key_at(derive::fn_dsa_derivation(&caller, identifier.as_bytes()))
+}
+
+fn fn_dsa_public_key_at(derived: derive::FnDsaDerivation) -> ByteBuf {
+    let _ = (derived.context, derived.input);
+    Fail::Unimplemented.reject()
 }
 
 #[cfg(test)]
