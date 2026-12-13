@@ -277,9 +277,8 @@ async fn sign(args: SignArgs) -> SignResult {
             fndsa::sign(derived, &request.digest).await
         }
     };
-    if result.is_err() {
-        receipt.refund().await;
-    }
+    let used = if result.is_ok() { usd } else { 0 };
+    receipt.settle(used).await;
     reply(result)
 }
 
@@ -321,9 +320,12 @@ async fn fn_dsa_public_key(args: PublicKeyArgs) -> ByteBuf {
         Err(error) => reply(Err(error)),
     };
     let result = fndsa::public_key(derive::fn_dsa_derivation(&caller, identifier.as_bytes())).await;
-    if result.is_err() {
-        receipt.refund().await;
-    }
+    let used = if result.is_ok() {
+        prices::FN_DSA_PUBLIC_KEY
+    } else {
+        0
+    };
+    receipt.settle(used).await;
     reply(result)
 }
 

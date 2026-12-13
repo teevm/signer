@@ -26,9 +26,9 @@ The signature uses fn-dsa 0.4.0, an empty context, and `HASH_ID_RAW` on the 32-b
 
 ## The credit ledger is only a gate
 
-The primary payment is `charge` on the teeVM USD-credit ledger, for `msg_caller`, before vetKD or Schnorr. A failed signature calls `credit_unused` for the same amount. Key derivation does not use the ledger principal, the ledger balance, or any principal supplied by the ledger. A buggy or malicious ledger can allow unpaid calls or refuse calls. It cannot move a key to another principal.
+The primary payment is `charge` on the teeVM USD-credit ledger, for `msg_caller`, before vetKD or Schnorr. The debit records a reservation. The signer then calls `settle` with `reserved` equal to that debit. Success passes `used` equal to the debit. Failure passes `used` of 0, which credits the debit back. A failed `settle` leaves the reservation in place. Key derivation does not use the ledger principal, the ledger balance, or any principal supplied by the ledger. A buggy or malicious ledger can allow unpaid calls or refuse calls. It cannot move a key to another principal.
 
-Today that ledger allows `charge` and `credit_unused` only from the principal in `PUBLIC_CANISTER_ID:teevm`. It will reject the signer until it also allows `7rqb7-fqaaa-aaaay-aafsa-cai`. This repository does not change teeVM.
+The ledger allows `charge` and `settle` from the canister named by `PUBLIC_CANISTER_ID:teevm` and from canister principals a controller has passed to `authorize_charger`. It will reject the signer until a controller authorizes `7rqb7-fqaaa-aaaay-aafsa-cai`. This repository does not change teeVM.
 
 The `cycles-ledger` payment exists because the signer will be blackholed. If the credit ledger is upgraded so `charge` no longer matches, or it stops accepting the signer, a user can still pay through the cycles ledger. That path does not change which principal the key is derived for.
 

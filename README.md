@@ -40,7 +40,7 @@ Production key names are `key_1` for Schnorr and vetKD. A build can set `SCHNORR
 
 `payment` on each paid call is one of `credits`, `cycles-ledger`, or `attached-cycles`. The canister uses that value and does not combine paths.
 
-`credits` is the primary path. The signer calls `charge` on the USD-credit ledger named at install, for `msg_caller`, before vetKD or Schnorr. If signing fails after that debit, the signer calls `credit_unused` for the same amount. The ledger id is an install argument and there is no method that changes it.
+`credits` is the primary path. The signer calls `charge` on the USD-credit ledger named at install, for `msg_caller`, before vetKD or Schnorr. The debit records a reservation for this canister and that account. After the call, the signer calls `settle` with that reservation. Success passes `used` equal to the charge. Failure passes `used` of 0, and `settle` credits the difference back. The ledger id is an install argument and there is no method that changes it.
 
 `cycles-ledger` is the fallback. The caller first calls `icrc2_approve` on the cycles ledger `um5iw-rqaaa-aaaaq-qaaba-cai` for the signer. The signer then calls `icrc2_transfer_from` from the caller account to its own account, and `withdraw` of the management-canister cost to itself, before vetKD or Schnorr. The transfer amount is the management cost plus one ledger fee. The user also pays the transfer fee. Both fees are the live `icrc1_fee` (100000000 cycles on the current ledger). Withdraw is per call, not batched. Install can replace the cycles ledger id for tests. Production leaves it unset and the default is `um5iw-rqaaa-aaaaq-qaaba-cai`.
 

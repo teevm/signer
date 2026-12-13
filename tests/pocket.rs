@@ -646,6 +646,14 @@ fn pocketic_signs_and_serves_the_derivation_origin() {
     let left: Result<Int, LedgerError> =
         query(&pic, credits, alice, "balance_of", Encode!(&alice).unwrap());
     assert_eq!(credit_balance(left.unwrap()), 0);
+    let reserved: Int = query(
+        &pic,
+        credits,
+        alice,
+        "reserved_of",
+        Encode!(&alice).unwrap(),
+    );
+    assert_eq!(credit_balance(reserved), 0);
 
     let poor = rejected(
         &pic,
