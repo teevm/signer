@@ -8,9 +8,11 @@ use serde_bytes::ByteBuf;
 pub const MAX_IDENTIFIER_LEN: usize = 128;
 pub const DIGEST_LEN: usize = 32;
 
+mod chacha20;
 mod cycles;
 mod derive;
 mod fndsa;
+mod hedge;
 mod http;
 mod identity;
 mod install;
@@ -22,6 +24,7 @@ mod key_names {
     include!(concat!(env!("OUT_DIR"), "/key_names.rs"));
 }
 
+pub use hedge::{check_value, seal_provision, HedgeError, HedgeState, HedgeStatus};
 pub use identity::{CANISTER_ID, CONTROLLER_ID, DERIVATION_ORIGIN, SUBNET_ID};
 pub use key_names::{SCHNORR_KEY_NAME, VETKD_KEY_NAME};
 
@@ -113,6 +116,7 @@ pub enum Fail {
     Floor,
     Signing,
     Payment,
+    NotReady,
 }
 
 impl Fail {
@@ -125,6 +129,7 @@ impl Fail {
             Self::Floor => "floor",
             Self::Signing => "signing",
             Self::Payment => "payment",
+            Self::NotReady => "not-ready",
         }
     }
 
@@ -250,6 +255,9 @@ async fn sign(args: SignArgs) -> SignResult {
         Ok(request) => request,
         Err(fail) => fail.reject(),
     };
+    if let Err(fail) = require_falcon_hedge(request.scheme) {
+        fail.reject();
+    }
     let (usd, meter) = match request.scheme {
         Scheme::SchnorrSecp256k1 => (prices::SCHNORR_SIGN, payment::Meter::Schnorr),
         Scheme::FnDsa1024V040 => (prices::FN_DSA_SIGN, payment::Meter::VetKd),
@@ -269,9 +277,8 @@ async fn sign(args: SignArgs) -> SignResult {
             fndsa::sign(derived, &request.digest).await
         }
     };
-    if result.is_err() {
-        receipt.refund().await;
-    }
+    let used = if result.is_ok() { usd } else { 0 };
+    receipt.settle(used).await;
     reply(result)
 }
 
@@ -298,6 +305,9 @@ async fn fn_dsa_public_key(args: PublicKeyArgs) -> ByteBuf {
         Ok(identifier) => identifier,
         Err(fail) => fail.reject(),
     };
+    if !hedge::is_ready() {
+        Fail::NotReady.reject();
+    }
     let receipt = match payment::collect(
         caller,
         args.payment,
@@ -310,10 +320,40 @@ async fn fn_dsa_public_key(args: PublicKeyArgs) -> ByteBuf {
         Err(error) => reply(Err(error)),
     };
     let result = fndsa::public_key(derive::fn_dsa_derivation(&caller, identifier.as_bytes())).await;
-    if result.is_err() {
-        receipt.refund().await;
-    }
+    let used = if result.is_ok() {
+        prices::FN_DSA_PUBLIC_KEY
+    } else {
+        0
+    };
+    receipt.settle(used).await;
     reply(result)
+}
+
+fn require_falcon_hedge(scheme: Scheme) -> Result<(), Fail> {
+    match scheme {
+        Scheme::SchnorrSecp256k1 => Ok(()),
+        Scheme::FnDsa1024V040 if hedge::is_ready() => Ok(()),
+        Scheme::FnDsa1024V040 => Err(Fail::NotReady),
+    }
+}
+
+pub type ProvisioningKeyResult = Result<ByteBuf, HedgeError>;
+pub type ProvisionResult = Result<HedgeStatus, HedgeError>;
+pub type HedgeStatusResult = Result<HedgeStatus, HedgeError>;
+
+#[ic_cdk::update]
+async fn provisioning_key() -> ProvisioningKeyResult {
+    hedge::provisioning_key().await.map(ByteBuf::from)
+}
+
+#[ic_cdk::update]
+fn provision(sealed: ByteBuf) -> ProvisionResult {
+    hedge::provision(&sealed)
+}
+
+#[ic_cdk::update]
+fn hedge_status() -> HedgeStatusResult {
+    hedge::status()
 }
 
 #[cfg(test)]
@@ -385,6 +425,11 @@ mod tests {
             let decoded = Decode!(&bytes, Scheme).unwrap();
             assert_eq!(decoded, scheme);
         }
+    }
+
+    #[test]
+    fn not_ready_label_is_stable() {
+        assert_eq!(Fail::NotReady.label(), "not-ready");
     }
 
     #[test]

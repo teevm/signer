@@ -5,8 +5,10 @@ use candid::{CandidType, Decode, Encode, Int, Nat, Principal};
 use fn_dsa_vrfy::{DomainContext, VerifyingKey as _, VerifyingKey1024, DOMAIN_NONE, HASH_ID_RAW};
 use k256::schnorr::{Signature, VerifyingKey};
 use pocket_ic::{CanisterSettings, PocketIc, PocketIcBuilder, RejectResponse};
+use rand_chacha_010::{rand_core::SeedableRng, ChaCha20Rng};
 use serde::Deserialize;
 use serde_bytes::ByteBuf;
+use signer::{check_value, seal_provision, HedgeError, HedgeState, HedgeStatus};
 
 const DERIVATION_ORIGIN: &str = "https://7rqb7-fqaaa-aaaay-aafsa-cai.icp.net";
 const CREDIT_PRICE: u64 = 25_000_000;
@@ -159,7 +161,7 @@ fn install_signer(
 ) -> Principal {
     let signer = pic
         .create_canister_with_params(
-            None,
+            Some(user(9)),
             pocket_ic::CreateCanisterParams {
                 cycles: Some(canister_cycles),
                 settings: Some(CanisterSettings {
@@ -184,7 +186,7 @@ fn install_signer(
         alternative_origins: Some(origins),
     })
     .unwrap();
-    pic.install_canister(signer, wasm, arg, None);
+    pic.install_canister(signer, wasm, arg, Some(user(9)));
     signer
 }
 
@@ -425,6 +427,181 @@ fn pocketic_signs_and_serves_the_derivation_origin() {
     );
     assert_eq!(alice_schnorr.public_key.as_slice(), same_id.as_slice());
 
+    let before_falcon: Result<Int, LedgerError> =
+        query(&pic, credits, alice, "balance_of", Encode!(&alice).unwrap());
+    let before_falcon = credit_balance(before_falcon.unwrap());
+    let unprovisioned = rejected(
+        &pic,
+        signer,
+        alice,
+        "sign",
+        sign_args(Scheme::FnDsa, b"alpha", &digest, Payment::Credits),
+    );
+    assert!(unprovisioned.contains("not-ready"), "{unprovisioned}");
+    let unprovisioned_key = rejected(
+        &pic,
+        signer,
+        alice,
+        "fn_dsa_public_key",
+        Encode!(&PublicKeyArgs {
+            identifier: ByteBuf::from(b"alpha".to_vec()),
+            payment: Payment::Credits,
+        })
+        .unwrap(),
+    );
+    assert!(
+        unprovisioned_key.contains("not-ready"),
+        "{unprovisioned_key}"
+    );
+    let after_refusal: Result<Int, LedgerError> =
+        query(&pic, credits, alice, "balance_of", Encode!(&alice).unwrap());
+    assert_eq!(credit_balance(after_refusal.unwrap()), before_falcon);
+
+    let operator = user(9);
+    for sender in [alice, Principal::anonymous()] {
+        let denied_status =
+            update::<Result<HedgeStatus, HedgeError>>(&pic, signer, sender, "hedge_status", vec![]);
+        assert_eq!(denied_status, Err(HedgeError::Unauthorized), "{sender}");
+        let denied_key =
+            update::<Result<ByteBuf, HedgeError>>(&pic, signer, sender, "provisioning_key", vec![]);
+        assert_eq!(denied_key, Err(HedgeError::Unauthorized), "{sender}");
+        let denied_provision = update::<Result<HedgeStatus, HedgeError>>(
+            &pic,
+            signer,
+            sender,
+            "provision",
+            Encode!(&ByteBuf::from(vec![1, 2, 3])).unwrap(),
+        );
+        assert_eq!(denied_provision, Err(HedgeError::Unauthorized), "{sender}");
+    }
+    let waiting =
+        update::<Result<HedgeStatus, HedgeError>>(&pic, signer, operator, "hedge_status", vec![])
+            .unwrap();
+    assert_eq!(waiting.state, HedgeState::WaitingForProvisioningKey);
+    assert_eq!(waiting.check_value, None);
+
+    let provisioning =
+        update::<Result<ByteBuf, HedgeError>>(&pic, signer, operator, "provisioning_key", vec![])
+            .unwrap();
+    assert_eq!(provisioning.len(), 1665);
+    let awaiting =
+        update::<Result<HedgeStatus, HedgeError>>(&pic, signer, operator, "hedge_status", vec![])
+            .unwrap();
+    assert_eq!(awaiting.state, HedgeState::AwaitingSecret);
+
+    let hedge = [0x11u8; 32];
+    let mut rng = ChaCha20Rng::from_seed([0x33; 32]);
+    let sealed =
+        seal_provision(provisioning.as_slice(), signer.as_slice(), &hedge, &mut rng).unwrap();
+    for sender in [alice, Principal::anonymous()] {
+        let denied_key =
+            update::<Result<ByteBuf, HedgeError>>(&pic, signer, sender, "provisioning_key", vec![]);
+        assert_eq!(denied_key, Err(HedgeError::Unauthorized), "{sender}");
+        let denied_provision = update::<Result<HedgeStatus, HedgeError>>(
+            &pic,
+            signer,
+            sender,
+            "provision",
+            Encode!(&ByteBuf::from(sealed.clone())).unwrap(),
+        );
+        assert_eq!(denied_provision, Err(HedgeError::Unauthorized), "{sender}");
+    }
+    let still_awaiting =
+        update::<Result<HedgeStatus, HedgeError>>(&pic, signer, operator, "hedge_status", vec![])
+            .unwrap();
+    assert_eq!(still_awaiting.state, HedgeState::AwaitingSecret);
+    let same_key =
+        update::<Result<ByteBuf, HedgeError>>(&pic, signer, operator, "provisioning_key", vec![])
+            .unwrap();
+    assert_eq!(same_key, provisioning);
+    let short = update::<Result<HedgeStatus, HedgeError>>(
+        &pic,
+        signer,
+        operator,
+        "provision",
+        Encode!(&ByteBuf::from(sealed[..sealed.len() - 1].to_vec())).unwrap(),
+    );
+    assert!(matches!(short, Err(HedgeError::InvalidArgument(_))));
+    let mut tampered = sealed.clone();
+    *tampered.last_mut().unwrap() ^= 1;
+    let flipped = update::<Result<HedgeStatus, HedgeError>>(
+        &pic,
+        signer,
+        operator,
+        "provision",
+        Encode!(&ByteBuf::from(tampered)).unwrap(),
+    );
+    assert_eq!(flipped, Err(HedgeError::DecryptionFailed));
+    let ready = update::<Result<HedgeStatus, HedgeError>>(
+        &pic,
+        signer,
+        operator,
+        "provision",
+        Encode!(&ByteBuf::from(sealed.clone())).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(ready.state, HedgeState::Ready);
+    assert_eq!(
+        ready.check_value.unwrap().as_slice(),
+        check_value(&hedge).as_slice()
+    );
+    let dropped_key = update::<Result<HedgeStatus, HedgeError>>(
+        &pic,
+        signer,
+        operator,
+        "provision",
+        Encode!(&ByteBuf::from(sealed)).unwrap(),
+    );
+    assert_eq!(dropped_key, Err(HedgeError::NotReady));
+
+    let next_key =
+        update::<Result<ByteBuf, HedgeError>>(&pic, signer, operator, "provisioning_key", vec![])
+            .unwrap();
+    let mut rng = ChaCha20Rng::from_seed([0x44; 32]);
+    let resealed =
+        seal_provision(next_key.as_slice(), signer.as_slice(), &hedge, &mut rng).unwrap();
+    let same = update::<Result<HedgeStatus, HedgeError>>(
+        &pic,
+        signer,
+        operator,
+        "provision",
+        Encode!(&ByteBuf::from(resealed)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(same.state, HedgeState::Ready);
+    assert_eq!(
+        same.check_value.unwrap().as_slice(),
+        check_value(&hedge).as_slice()
+    );
+
+    let mismatch_key =
+        update::<Result<ByteBuf, HedgeError>>(&pic, signer, operator, "provisioning_key", vec![])
+            .unwrap();
+    let mut rng = ChaCha20Rng::from_seed([0x55; 32]);
+    let other = seal_provision(
+        mismatch_key.as_slice(),
+        signer.as_slice(),
+        &[0x12; 32],
+        &mut rng,
+    )
+    .unwrap();
+    let mismatch = update::<Result<HedgeStatus, HedgeError>>(
+        &pic,
+        signer,
+        operator,
+        "provision",
+        Encode!(&ByteBuf::from(other)).unwrap(),
+    );
+    assert!(matches!(mismatch, Err(HedgeError::InvalidArgument(_))));
+    let still =
+        update::<Result<HedgeStatus, HedgeError>>(&pic, signer, operator, "hedge_status", vec![])
+            .unwrap();
+    assert_eq!(still.state, HedgeState::Ready);
+    assert_eq!(
+        still.check_value.unwrap().as_slice(),
+        check_value(&hedge).as_slice()
+    );
+
     let falcon = update::<SignResult>(
         &pic,
         signer,
@@ -442,7 +619,9 @@ fn pocketic_signs_and_serves_the_derivation_origin() {
         sign_args(Scheme::FnDsa, b"alpha", &digest, Payment::Credits),
     );
     assert_eq!(falcon.public_key, falcon_again.public_key);
-    assert_eq!(falcon.signature, falcon_again.signature);
+    assert_ne!(falcon.signature, falcon_again.signature);
+    let again_key = VerifyingKey1024::decode(&falcon_again.public_key).unwrap();
+    assert!(again_key.verify(&falcon_again.signature, &DOMAIN_NONE, &HASH_ID_RAW, &digest));
     let key = VerifyingKey1024::decode(&falcon.public_key).unwrap();
     assert!(key.verify(&falcon.signature, &DOMAIN_NONE, &HASH_ID_RAW, &digest));
     assert!(!key.verify(
@@ -467,6 +646,14 @@ fn pocketic_signs_and_serves_the_derivation_origin() {
     let left: Result<Int, LedgerError> =
         query(&pic, credits, alice, "balance_of", Encode!(&alice).unwrap());
     assert_eq!(credit_balance(left.unwrap()), 0);
+    let reserved: Int = query(
+        &pic,
+        credits,
+        alice,
+        "reserved_of",
+        Encode!(&alice).unwrap(),
+    );
+    assert_eq!(credit_balance(reserved), 0);
 
     let poor = rejected(
         &pic,

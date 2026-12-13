@@ -1,3 +1,11 @@
+type HedgeError = variant {
+  NotReady;
+  Unauthorized;
+  InvalidArgument : text;
+  DecryptionFailed;
+};
+type HedgeState = variant { AwaitingSecret; Ready; WaitingForProvisioningKey };
+type HedgeStatus = record { state : HedgeState; check_value : opt blob };
 type HttpRequest = record {
   url : text;
   method : text;
@@ -23,6 +31,8 @@ type Prices = record {
   fn_dsa_public_key : nat64;
 };
 type PublicKeyArgs = record { identifier : blob; payment : Payment };
+type Result = variant { Ok : HedgeStatus; Err : HedgeError };
+type Result_1 = variant { Ok : blob; Err : HedgeError };
 type Scheme = variant { "fn-dsa-1024-v0-4-0"; "schnorr-secp256k1" };
 type SignArgs = record {
   scheme : Scheme;
@@ -34,8 +44,11 @@ type SignResult = record { signature : blob; public_key : blob };
 service : (InitArgs) -> {
   derivation_origin : () -> (text) query;
   fn_dsa_public_key : (PublicKeyArgs) -> (blob);
+  hedge_status : () -> (Result);
   http_request : (HttpRequest) -> (HttpResponse) query;
   prices : () -> (Prices) query;
+  provision : (blob) -> (Result);
+  provisioning_key : () -> (Result_1);
   schnorr_public_key : (blob) -> (blob);
   sign : (SignArgs) -> (SignResult);
 }

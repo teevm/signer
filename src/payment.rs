@@ -17,9 +17,12 @@ pub struct Receipt {
 }
 
 impl Receipt {
-    pub async fn refund(self) {
-        if let Some(amount) = self.credits {
-            let _ = credit_unused(self.caller, amount).await;
+    /// Releases this call's credit reservation. `used` is the part the call spent.
+    /// `used` equal to the reservation credits nothing. `used` of 0 credits the charge back.
+    /// A failed `settle` leaves the reservation in place.
+    pub async fn settle(self, used: u64) {
+        if let Some(reserved) = self.credits {
+            let _ = settle(self.caller, reserved, used).await;
         }
     }
 }
@@ -100,13 +103,21 @@ async fn charge(account: Principal, amount: u64) -> Result<(), SignError> {
     }
 }
 
-async fn credit_unused(account: Principal, amount: u64) -> Result<(), SignError> {
+#[derive(CandidType, Deserialize)]
+struct SettleRequest {
+    account: Principal,
+    reserved: Nat,
+    used: Nat,
+}
+
+async fn settle(account: Principal, reserved: u64, used: u64) -> Result<(), SignError> {
     let result: Result<Int, LedgerError> = ledger_call(
         install::credits_ledger(),
-        "credit_unused",
-        ChargeRequest {
+        "settle",
+        SettleRequest {
             account,
-            amount: Nat::from(amount),
+            reserved: Nat::from(reserved),
+            used: Nat::from(used),
         },
     )
     .await?;
