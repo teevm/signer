@@ -1,10 +1,10 @@
 # Security
 
-Signer derives keys from `msg_caller` and an identifier. It does not store signing keys, seeds, or transport secrets. A deleted canister cannot be recreated with the same id, so deletion destroys every key this canister can derive.
+Signer derives keys from `msg_caller` and an identifier. It does not store signing keys, vetKD seeds, or transport secrets. It stores one 32-byte hedge secret, S, in stable memory after a controller provisions it. A deleted canister cannot be recreated with the same id, so deletion destroys every key this canister can derive. A reinstall keeps the canister id and clears S, so the FN-DSA keys change.
 
 ## Who can sign
 
-Every update uses `msg_caller`. The request does not contain a principal to sign for. The anonymous principal is rejected before payment or key derivation. There is no controller-only method and no method that changes the ledger ids, the key names, or the alternative-origin list.
+Every update uses `msg_caller`. The request does not contain a principal to sign for. The anonymous principal is rejected before payment or key derivation. `provisioning_key`, `provision`, and `hedge_status` accept only a controller, and they reject the anonymous principal. No method changes the ledger ids, the key names, or the alternative-origin list.
 
 ## Schnorr
 
@@ -14,9 +14,13 @@ The returned key is the 32-byte x coordinate. The signature is BIP-340 over the 
 
 ## FN-DSA
 
-`fn-dsa-1024-v0-4-0` is not a threshold signature. vetKD returns an encrypted key. After `vetkd_derive_key`, one synchronous stretch decrypts it, checks it against the vetKD public key, derives the seed, generates the FN-DSA key, signs, and drops the secret. `raw_rand` runs first and seeds a fresh transport key. The only await while the transport secret exists is `vetkd_derive_key`. The FN-DSA seed and signing key do not exist across an await.
+`fn-dsa-1024-v0-4-0` is not a threshold signature. vetKD returns an encrypted key. After `vetkd_derive_key`, one synchronous stretch decrypts it, checks it against the vetKD public key, mixes the seed with S, generates the FN-DSA key, signs, and drops the signing secret. `raw_rand` runs first and seeds a fresh transport key. The signing nonce is derived from that same `raw_rand` and may sit on the heap until signing finishes. The only await while the transport secret exists is `vetkd_derive_key`. The FN-DSA seed and signing key do not exist across an await. While S is unset, `sign` for this scheme and `fn_dsa_public_key` trap with `not-ready` before payment.
 
-The plaintext seed exists in the memory of every replica that executes the call. Those replicas are on the confidential subnet `re2t4-faa75-v3vhk-kdmdr-uyrkl-aik2l-ixd6u-p3fyr-zlfkc-6c5af-zae`, which uses AMD SEV-SNP. Secrecy is the vetKD threshold BLS key plus the TEE on every replica. The key is deterministic. A leak of the seed or the signing key is permanent.
+The vetKD seed exists in the memory of every replica that executes the call. S lives in stable memory and in the process after the hedge record is read. Those replicas are on the confidential subnet `re2t4-faa75-v3vhk-kdmdr-uyrkl-aik2l-ixd6u-p3fyr-zlfkc-6c5af-zae`, which uses AMD SEV-SNP. The hedged FN-DSA key depends on both the vetKD seed and S. `BLAKE3-KDF("teevm/signer/v0/fn-dsa-1024-v0-4-0/seed", vetKD seed || S)` is treated as a dual PRF. Its output stays pseudorandom while either half is secret. That argument is heuristic. A discrete-log break on the vetKD BLS12-381 key yields the vetKD seed and does not yield the FN-DSA key while S remains secret. A leak of the hedged signing key is permanent. This does not change the FN-DSA-1024 scheme, and it does not apply to Schnorr.
+
+The signing RNG seed is `BLAKE3-KDF("teevm/signer/v0/fn-dsa-0.4.0/signing-seed", signing key || digest || nonce || empty domain)`. The nonce is `BLAKE3-KDF("teevm/signer/v0/signing-aux", raw_rand)`. The same signing key, digest, nonce, and domain produce the same RNG bytes. A new `raw_rand` produces a new nonce, so a second signature of the same digest uses a different salt. Two signatures of one GPV hash point leak the secret (ePrint 2007/432). The RNG is RustCrypto `chacha20` 0.10.2, adapted to `rand_core` 0.6, and it is wiped on drop.
+
+S is sealed to an ephemeral MLKEM1024-P384 key drawn from `raw_rand`, with the teeVM hedge-provision envelope, and stored once. `provision` of the same S returns the check value `BLAKE3-KDF("teevm/v0/hedge-check", S)`. A different S is refused. The key pair that opened S is dropped. A controller chooses S and keeps the backup. An upgrade has no upgrade hook, so the replica rejects it, and a controller cannot swap the module while keeping S. A reinstall clears S. Trust for the hedged key is the SEV-SNP subnet, the vetKD threshold key, and the controller who provisions S. A recorded `provision` message carries ciphertext, not S. A break that also yields the random-beacon secret can recompute that ephemeral key and open a recorded ciphertext.
 
 The signature uses fn-dsa 0.4.0, an empty context, and `HASH_ID_RAW` on the 32-byte digest. Check it with fn-dsa-vrfy 0.4.0. This is not the final FIPS 206 encoding.
 
