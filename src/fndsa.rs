@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::mem;
 
 use fn_dsa::{
@@ -14,13 +15,16 @@ use serde_bytes::ByteBuf;
 use zeroize::Zeroizing;
 
 use crate::chacha20::ZeroizingChaCha20;
-use crate::derive::{FnDsaDerivation, SEED_DOMAIN};
+use crate::derive::{FnDsaDerivation, HEDGE_DOMAIN, SEED_DOMAIN};
 use crate::{Digest, Fail, SignError, SignResult, VETKD_KEY_NAME};
 
 const PUBLIC_KEY_LEN: usize = 1793;
 const SIGNATURE_LEN: usize = 1280;
 const SIGNING_AUX_DOMAIN: &str = "teevm/signer/v0/signing-aux";
-const SIGNING_SEED_CONTEXT: &str = "teevm/signer/v0/fn-dsa-0.4.0/signing-seed";
+
+thread_local! {
+    static VETKD_PUBLIC: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+}
 
 /// `BLAKE3-KDF("teevm/signer/v0/signing-aux", tape)`.
 fn signing_nonce(tape: &[u8; 32]) -> [u8; 32] {
@@ -29,21 +33,11 @@ fn signing_nonce(tape: &[u8; 32]) -> [u8; 32] {
     *hasher.finalize().as_bytes()
 }
 
-/// `BLAKE3-KDF(SEED_DOMAIN, vetKD seed || S)`.
+/// `BLAKE3-KDF("teevm/signer/v0/fn-dsa-1024-v0-4-0/hedge", vetKD seed || S)`.
 fn hedge_seed(seed: &[u8; 32], hedge: &[u8; 32]) -> Zeroizing<[u8; 32]> {
-    let mut hasher = blake3::Hasher::new_derive_key(SEED_DOMAIN);
+    let mut hasher = blake3::Hasher::new_derive_key(HEDGE_DOMAIN);
     hasher.update(seed);
     hasher.update(hedge);
-    Zeroizing::new(*hasher.finalize().as_bytes())
-}
-
-/// `BLAKE3-KDF("teevm/signer/v0/fn-dsa-0.4.0/signing-seed", signing key || digest || nonce || domain)`.
-fn signing_rng_seed(secret_key: &[u8], message: &[u8], nonce: &[u8; 32]) -> Zeroizing<[u8; 32]> {
-    let mut hasher = blake3::Hasher::new_derive_key(SIGNING_SEED_CONTEXT);
-    hasher.update(secret_key);
-    hasher.update(message);
-    hasher.update(nonce);
-    hasher.update(DOMAIN_NONE.0);
     Zeroizing::new(*hasher.finalize().as_bytes())
 }
 
@@ -56,8 +50,7 @@ impl Opened {
     fn sign_digest(&mut self, digest: &[u8], nonce: &[u8; 32]) -> Result<Vec<u8>, String> {
         let mut key =
             SigningKey1024::decode(&self.secret_key).ok_or("malformed FN-DSA signing key")?;
-        let rng_seed = signing_rng_seed(&self.secret_key, digest, nonce);
-        let mut rng = ZeroizingChaCha20::from_seed(&rng_seed);
+        let mut rng = ZeroizingChaCha20::from_seed(nonce);
         let mut signature = vec![0u8; signature_size(FN_DSA_LOGN_1024)];
         key.sign(&mut rng, &DOMAIN_NONE, &HASH_ID_RAW, digest, &mut signature)
             .ok_or("FN-DSA sign failed")?;
@@ -100,10 +93,10 @@ fn opened_from_parts(vetkey_seed: &[u8; 32], hedge: &[u8; 32]) -> Result<Opened,
 fn opened_from_vetkey(vetkey: VetKey, hedge: &[u8; 32]) -> Result<Opened, String> {
     let material = Zeroizing::new(vetkey.derive_symmetric_key(SEED_DOMAIN, 32));
     drop(vetkey);
-    let seed: [u8; 32] = material
-        .as_slice()
-        .try_into()
-        .map_err(|_| "seed length".to_string())?;
+    let seed = Zeroizing::new(
+        <[u8; 32]>::try_from(material.as_slice()).map_err(|_| "seed length".to_string())?,
+    );
+    drop(material);
     opened_from_parts(&seed, hedge)
 }
 
@@ -114,7 +107,24 @@ fn key_id() -> VetKDKeyId {
     }
 }
 
+async fn verification_key(context: &[u8]) -> Result<Vec<u8>, SignError> {
+    let cached = VETKD_PUBLIC.with(|slot| slot.borrow().clone());
+    if let Some(key) = cached {
+        return Ok(key);
+    }
+    let derived = vetkd_public_key(&VetKDPublicKeyArgs {
+        canister_id: None,
+        context: context.to_vec(),
+        key_id: key_id(),
+    })
+    .await
+    .map_err(|err| SignError::Call(err.to_string()))?;
+    VETKD_PUBLIC.with(|slot| *slot.borrow_mut() = Some(derived.public_key.clone()));
+    Ok(derived.public_key)
+}
+
 async fn open(derived: FnDsaDerivation) -> Result<(Opened, [u8; 32]), SignError> {
+    let verification_key = verification_key(derived.context).await?;
     let raw = Zeroizing::new(
         raw_rand()
             .await
@@ -128,26 +138,18 @@ async fn open(derived: FnDsaDerivation) -> Result<(Opened, [u8; 32]), SignError>
     let nonce = signing_nonce(&tape);
     let transport = TransportSecretKey::from_seed(tape.to_vec()).map_err(SignError::Call)?;
     drop(tape);
-    let id = key_id();
-    let derived_public = vetkd_public_key(&VetKDPublicKeyArgs {
-        canister_id: None,
-        context: derived.context.to_vec(),
-        key_id: id.clone(),
-    })
-    .await
-    .map_err(|err| SignError::Call(err.to_string()))?;
     let encrypted = vetkd_derive_key(&VetKDDeriveKeyArgs {
         input: derived.input.clone(),
         context: derived.context.to_vec(),
         transport_public_key: transport.public_key(),
-        key_id: id,
+        key_id: key_id(),
     })
     .await
     .map_err(|err| SignError::Call(err.to_string()))?;
     let hedge = crate::hedge::load().ok_or(SignError::from(Fail::NotReady))?;
     let opened = decrypt_and_open(
         transport,
-        &derived_public.public_key,
+        &verification_key,
         &encrypted.encrypted_key,
         &derived.input,
         hedge.as_bytes(),
@@ -218,11 +220,11 @@ mod tests {
         assert_ne!(public_key, other_seed.0);
         let other_hedge = sign_parts(&VETKEY_SEED, &[0x23; 32], &digest, &NONCE);
         assert_ne!(public_key, other_hedge.0);
-        assert_ne!(rng, other_hedge.2);
+        assert_eq!(rng, other_hedge.2);
         let other_digest = sign_parts(&VETKEY_SEED, &HEDGE, &[0x43; 32], &NONCE);
         assert_eq!(public_key, other_digest.0);
         assert_ne!(signature, other_digest.1);
-        assert_ne!(rng, other_digest.2);
+        assert_eq!(rng, other_digest.2);
         let other_nonce = sign_parts(&VETKEY_SEED, &HEDGE, &digest, &[0x34; 32]);
         assert_eq!(public_key, other_nonce.0);
         assert_ne!(signature, other_nonce.1);
@@ -266,8 +268,7 @@ mod tests {
         nonce: &[u8; 32],
     ) -> (Vec<u8>, Vec<u8>, [u8; 64]) {
         let mut opened = opened_from_parts(vetkey_seed, hedge).unwrap();
-        let rng_seed = signing_rng_seed(&opened.secret_key, digest, nonce);
-        let mut rng = ZeroizingChaCha20::from_seed(&rng_seed);
+        let mut rng = ZeroizingChaCha20::from_seed(nonce);
         let mut rng_bytes = [0u8; 64];
         rand_core::RngCore::fill_bytes(&mut rng, &mut rng_bytes);
         let signature = opened.sign_digest(digest, nonce).unwrap();

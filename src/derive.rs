@@ -3,6 +3,9 @@ use candid::Principal;
 pub const SCHNORR_DOMAIN: &[u8] = b"teevm/signer/v0";
 pub const VETKD_CONTEXT: &[u8] = b"teevm/signer/v0/fn-dsa-1024-v0-4-0";
 pub const SEED_DOMAIN: &str = "teevm/signer/v0/fn-dsa-1024-v0-4-0/seed";
+/// BLAKE3 context for mixing S with the vetKD seed. Distinct from [`SEED_DOMAIN`], which is the
+/// ic-vetkeys HKDF label.
+pub const HEDGE_DOMAIN: &str = "teevm/signer/v0/fn-dsa-1024-v0-4-0/hedge";
 
 pub fn schnorr_derivation_path(caller: &Principal, identifier: &[u8]) -> Vec<Vec<u8>> {
     vec![
@@ -97,5 +100,6 @@ mod tests {
         let path = schnorr_derivation_path(&caller, b"id");
         let input = vetkd_input(&caller, b"id");
         assert_ne!(path[0].as_slice(), input.as_slice());
+        assert_ne!(SEED_DOMAIN, HEDGE_DOMAIN);
     }
 }

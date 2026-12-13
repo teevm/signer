@@ -4,7 +4,6 @@
 //! HKDF-SHA256, and ChaCha20-Poly1305. `encapsulated key (1665 bytes) || ciphertext (32 bytes
 //! plus a 16-byte tag)`. The `info` binds the canister and the provisioning public key.
 
-use std::borrow::Cow;
 use std::cell::RefCell;
 
 use candid::{CandidType, Principal};
@@ -14,13 +13,13 @@ use hpke::{
 };
 use ic_cdk_management_canister::raw_rand;
 use ic_stable_structures::memory_manager::{MemoryId, MemoryManager, VirtualMemory};
-use ic_stable_structures::storable::Bound;
-use ic_stable_structures::{Cell, DefaultMemoryImpl, Storable};
+use ic_stable_structures::DefaultMemoryImpl;
+use ic_stable_structures::Memory as _;
 use serde::Deserialize;
 use serde_bytes::ByteBuf;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use zeroize::Zeroizing;
 
 pub const SECRET_LEN: usize = 32;
 pub const PROVISION_PUBLIC_KEY_LEN: usize = 1665;
@@ -29,7 +28,6 @@ pub const PROVISION_CIPHERTEXT_LEN: usize = ENCAPPED_KEY_LEN + SECRET_LEN + 16;
 const HEDGE_CHECK_CONTEXT: &str = "teevm/v0/hedge-check";
 const PROVISION_INFO_PREFIX: &[u8] = b"teevm/v0/hedge-provision";
 const HEDGE_MEMORY: MemoryId = MemoryId::new(0);
-const HEDGE_UNSET: u8 = 0;
 const HEDGE_PROVISIONED: u8 = 1;
 
 type Kem = MlKem1024P384;
@@ -69,94 +67,22 @@ impl HedgeSecret {
     }
 }
 
-#[derive(Clone, Zeroize, ZeroizeOnDrop)]
-enum HedgeRecord {
-    Unset,
-    Provisioned([u8; SECRET_LEN]),
-}
-
-#[derive(Clone, Zeroize, ZeroizeOnDrop)]
-struct StoredHedgeRecord {
-    bytes: [u8; 33],
-    len: u8,
-}
-
-impl Default for StoredHedgeRecord {
-    fn default() -> Self {
-        Self::from_record(&HedgeRecord::Unset)
-    }
-}
-
-impl StoredHedgeRecord {
-    fn from_record(record: &HedgeRecord) -> Self {
-        let mut bytes = [0u8; 33];
-        let len = match record {
-            HedgeRecord::Unset => {
-                bytes[0] = HEDGE_UNSET;
-                1
-            }
-            HedgeRecord::Provisioned(secret) => {
-                bytes[0] = HEDGE_PROVISIONED;
-                bytes[1..33].copy_from_slice(secret);
-                33
-            }
-        };
-        Self { bytes, len }
-    }
-
-    fn to_record(&self) -> HedgeRecord {
-        match &self.bytes[..usize::from(self.len)] {
-            [] | [HEDGE_UNSET] => HedgeRecord::Unset,
-            [HEDGE_PROVISIONED, secret @ ..] => HedgeRecord::Provisioned(
-                secret
-                    .try_into()
-                    .expect("a provisioned hedge record holds 32 bytes"),
-            ),
-            _ => panic!("stable memory holds a hedge record this canister encoded"),
-        }
-    }
-}
-
-impl Storable for StoredHedgeRecord {
-    fn to_bytes(&self) -> Cow<'_, [u8]> {
-        Cow::Borrowed(&self.bytes[..usize::from(self.len)])
-    }
-
-    fn into_bytes(self) -> Vec<u8> {
-        self.bytes[..usize::from(self.len)].to_vec()
-    }
-
-    fn from_bytes(bytes: Cow<[u8]>) -> Self {
-        let slice = bytes.as_ref();
-        match slice {
-            [] | [HEDGE_UNSET] => Self::from_record(&HedgeRecord::Unset),
-            [HEDGE_PROVISIONED, secret @ ..] => {
-                let secret: [u8; SECRET_LEN] = secret
-                    .try_into()
-                    .expect("a provisioned hedge record holds 32 bytes");
-                Self::from_record(&HedgeRecord::Provisioned(secret))
-            }
-            _ => panic!("stable memory holds a hedge record this canister encoded"),
-        }
-    }
-
-    const BOUND: Bound = Bound::Bounded {
-        max_size: 33,
-        is_fixed_size: false,
-    };
-}
-
 thread_local! {
     static MEMORY_MANAGER: RefCell<MemoryManager<DefaultMemoryImpl>> =
         RefCell::new(MemoryManager::init(DefaultMemoryImpl::default()));
 
-    static HEDGE: RefCell<Cell<StoredHedgeRecord, Memory>> = RefCell::new(Cell::init(
-        MEMORY_MANAGER.with(|memory| memory.borrow().get(HEDGE_MEMORY)),
-        StoredHedgeRecord::default(),
-    ));
-
     static PROVISIONING_KEY: RefCell<ProvisioningKeyState> =
         const { RefCell::new(ProvisioningKeyState::Missing) };
+}
+
+fn memory() -> Memory {
+    MEMORY_MANAGER.with(|manager| manager.borrow().get(HEDGE_MEMORY))
+}
+
+fn ensure_page(memory: &Memory) {
+    if memory.size() == 0 && memory.grow(1) < 0 {
+        panic!("stable memory for the hedge secret could not grow");
+    }
 }
 
 enum ProvisioningKeyState {
@@ -275,10 +201,13 @@ enum Accept {
     Already,
 }
 
-fn accept(record: &HedgeRecord, secret: &[u8; SECRET_LEN]) -> Result<Accept, HedgeError> {
-    match record {
-        HedgeRecord::Unset => Ok(Accept::Store),
-        HedgeRecord::Provisioned(stored) => {
+fn accept(
+    stored: Option<&[u8; SECRET_LEN]>,
+    secret: &[u8; SECRET_LEN],
+) -> Result<Accept, HedgeError> {
+    match stored {
+        None => Ok(Accept::Store),
+        Some(stored) => {
             if bool::from(secret.ct_eq(stored)) {
                 Ok(Accept::Already)
             } else {
@@ -303,27 +232,38 @@ fn ready_status(secret: &[u8; SECRET_LEN]) -> HedgeStatus {
     }
 }
 
-fn current_record() -> HedgeRecord {
-    HEDGE.with(|cell| cell.borrow().get().to_record())
-}
-
 fn set_hedge_secret(secret: &[u8; SECRET_LEN]) {
-    let stored = StoredHedgeRecord::from_record(&HedgeRecord::Provisioned(*secret));
-    HEDGE.with(|cell| {
-        let mut old = cell.borrow_mut().set(stored);
-        old.zeroize();
-    });
+    let mut record = Zeroizing::new([0u8; 1 + SECRET_LEN]);
+    record[0] = HEDGE_PROVISIONED;
+    record[1..].copy_from_slice(secret);
+    let memory = memory();
+    ensure_page(&memory);
+    memory.write(0, record.as_ref());
 }
 
 pub fn is_ready() -> bool {
-    matches!(current_record(), HedgeRecord::Provisioned(_))
+    let memory = memory();
+    if memory.size() == 0 {
+        return false;
+    }
+    let mut tag = [0u8; 1];
+    memory.read(0, &mut tag);
+    tag[0] == HEDGE_PROVISIONED
 }
 
 pub fn load() -> Option<HedgeSecret> {
-    match current_record() {
-        HedgeRecord::Provisioned(secret) => Some(HedgeSecret(Zeroizing::new(secret))),
-        HedgeRecord::Unset => None,
+    let memory = memory();
+    if memory.size() == 0 {
+        return None;
     }
+    let mut tag = [0u8; 1];
+    memory.read(0, &mut tag);
+    if tag[0] != HEDGE_PROVISIONED {
+        return None;
+    }
+    let mut secret = Zeroizing::new([0u8; SECRET_LEN]);
+    memory.read(1, secret.as_mut());
+    Some(HedgeSecret(secret))
 }
 
 fn require_controller() -> Result<(), HedgeError> {
@@ -358,7 +298,10 @@ pub fn provision(sealed: &[u8]) -> Result<HedgeStatus, HedgeError> {
     require_controller()?;
     let canister_id = ic_cdk::api::canister_self();
     let secret = open_with_current_key(canister_id.as_slice(), sealed)?;
-    let decision = accept(&current_record(), &secret)?;
+    let decision = {
+        let stored = load();
+        accept(stored.as_ref().map(HedgeSecret::as_bytes), &secret)?
+    };
     if decision == Accept::Store {
         set_hedge_secret(&secret);
     }
@@ -372,20 +315,18 @@ pub fn status() -> Result<HedgeStatus, HedgeError> {
 }
 
 fn view_status() -> HedgeStatus {
-    match current_record() {
-        HedgeRecord::Provisioned(secret) => ready_status(&secret),
-        HedgeRecord::Unset => {
-            let drawn = PROVISIONING_KEY
-                .with(|state| matches!(*state.borrow(), ProvisioningKeyState::Ready(_)));
-            HedgeStatus {
-                state: if drawn {
-                    HedgeState::AwaitingSecret
-                } else {
-                    HedgeState::WaitingForProvisioningKey
-                },
-                check_value: None,
-            }
-        }
+    if let Some(secret) = load() {
+        return ready_status(secret.as_bytes());
+    }
+    let drawn =
+        PROVISIONING_KEY.with(|state| matches!(*state.borrow(), ProvisioningKeyState::Ready(_)));
+    HedgeStatus {
+        state: if drawn {
+            HedgeState::AwaitingSecret
+        } else {
+            HedgeState::WaitingForProvisioningKey
+        },
+        check_value: None,
     }
 }
 
@@ -489,28 +430,19 @@ mod tests {
 
     #[test]
     fn accept_is_write_once() {
-        assert_eq!(accept(&HedgeRecord::Unset, &S).unwrap(), Accept::Store);
-        let record = HedgeRecord::Provisioned(S);
-        assert_eq!(accept(&record, &S).unwrap(), Accept::Already);
+        assert_eq!(accept(None, &S).unwrap(), Accept::Store);
+        assert_eq!(accept(Some(&S), &S).unwrap(), Accept::Already);
         assert!(matches!(
-            accept(&record, &[0x12; 32]),
+            accept(Some(&S), &[0x12; 32]),
             Err(HedgeError::InvalidArgument(_))
         ));
     }
 
     #[test]
-    fn encoding_roundtrips_without_printing_the_secret() {
-        let stored = StoredHedgeRecord::from_record(&HedgeRecord::Unset);
-        assert!(matches!(
-            StoredHedgeRecord::from_bytes(Cow::Owned(stored.to_bytes().into_owned())).to_record(),
-            HedgeRecord::Unset
-        ));
-        let stored = StoredHedgeRecord::from_record(&HedgeRecord::Provisioned(S));
-        let encoded = stored.to_bytes().into_owned();
-        assert_eq!(encoded[0], HEDGE_PROVISIONED);
-        match StoredHedgeRecord::from_bytes(Cow::Owned(encoded)).to_record() {
-            HedgeRecord::Provisioned(secret) => assert_eq!(secret, S),
-            HedgeRecord::Unset => panic!("provisioned record decoded as unset"),
-        }
+    fn secret_roundtrips_from_stable_memory() {
+        assert!(load().is_none());
+        set_hedge_secret(&S);
+        assert_eq!(load().unwrap().as_bytes(), &S);
+        assert!(is_ready());
     }
 }
