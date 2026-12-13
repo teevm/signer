@@ -32,7 +32,7 @@ S is 32 bytes. A controller calls `provisioning_key`, which draws an ephemeral M
 
 The ciphertext is the teeVM hedge-provision envelope. HPKE base mode, MLKEM1024-P384, HKDF-SHA256, and ChaCha20-Poly1305. The info is `teevm/v0/hedge-provision`, then a big-endian `u32` length of the canister principal bytes, then those bytes, then SHA-256 of the provisioning public key. Sealing the same S again, to a freshly drawn provisioning key, returns `Ready` and the same check value. A different S is refused. The provisioning key is dropped when `provision` succeeds.
 
-S is written once to stable memory. A reinstall clears it and changes every FN-DSA key. An upgrade has no upgrade hook, so the replica rejects it.
+S is written once to stable memory. A reinstall clears it and changes every FN-DSA key. An upgrade keeps stable memory, so it keeps S. A controller who installs new code can read S. `skip_pre_upgrade` skips the old module's pre-upgrade hook, so that hook cannot hide S.
 
 Production key names are `key_1` for Schnorr and vetKD. A build can set `SCHNORR_KEY_NAME` and `VETKD_KEY_NAME`. PocketIC tests set `dfx_test_key` and `test_key_1`.
 
@@ -66,7 +66,7 @@ Only list origins you control. Each listed origin can ask Internet Identity for 
 
 Do not install this module until security review. `scripts/install.sh` refuses to install. `canister_ids.json` already names `7rqb7-fqaaa-aaaay-aafsa-cai`, so a later `dfx deploy --network ic` targets that canister instead of creating one. The controller is `5677n-v4qmr-2ht3n-ldxbg-jwcql-ec5kn-mg7pf-kazuh-rzzad-4ev5h-uae`. Leave that controller in place until the reviewed install.
 
-After review, install once, with the credit ledger id and the alternative-origin list. A controller then provisions S before any FN-DSA call. Then set the freezing threshold to `315360000` seconds before any blackhole step in `SECURITY.md`. A reinstall can change the init arguments. An upgrade has no upgrade hook, so the replica rejects it.
+After review, install once, with the credit ledger id and the alternative-origin list. A controller then provisions S before any FN-DSA call. Then set the freezing threshold to `315360000` seconds before any blackhole step in `SECURITY.md`. A reinstall wipes stable memory, including S, and can change the init arguments. An upgrade keeps stable memory, including S.
 
 Build without `SCHNORR_KEY_NAME` or `VETKD_KEY_NAME` so both names stay `key_1`.
 

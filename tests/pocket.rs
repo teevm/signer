@@ -458,9 +458,22 @@ fn pocketic_signs_and_serves_the_derivation_origin() {
     assert_eq!(credit_balance(after_refusal.unwrap()), before_falcon);
 
     let operator = user(9);
-    let outsider =
-        update::<Result<HedgeStatus, HedgeError>>(&pic, signer, alice, "hedge_status", vec![]);
-    assert_eq!(outsider, Err(HedgeError::Unauthorized));
+    for sender in [alice, Principal::anonymous()] {
+        let denied_status =
+            update::<Result<HedgeStatus, HedgeError>>(&pic, signer, sender, "hedge_status", vec![]);
+        assert_eq!(denied_status, Err(HedgeError::Unauthorized), "{sender}");
+        let denied_key =
+            update::<Result<ByteBuf, HedgeError>>(&pic, signer, sender, "provisioning_key", vec![]);
+        assert_eq!(denied_key, Err(HedgeError::Unauthorized), "{sender}");
+        let denied_provision = update::<Result<HedgeStatus, HedgeError>>(
+            &pic,
+            signer,
+            sender,
+            "provision",
+            Encode!(&ByteBuf::from(vec![1, 2, 3])).unwrap(),
+        );
+        assert_eq!(denied_provision, Err(HedgeError::Unauthorized), "{sender}");
+    }
     let waiting =
         update::<Result<HedgeStatus, HedgeError>>(&pic, signer, operator, "hedge_status", vec![])
             .unwrap();
@@ -480,6 +493,27 @@ fn pocketic_signs_and_serves_the_derivation_origin() {
     let mut rng = ChaCha20Rng::from_seed([0x33; 32]);
     let sealed =
         seal_provision(provisioning.as_slice(), signer.as_slice(), &hedge, &mut rng).unwrap();
+    for sender in [alice, Principal::anonymous()] {
+        let denied_key =
+            update::<Result<ByteBuf, HedgeError>>(&pic, signer, sender, "provisioning_key", vec![]);
+        assert_eq!(denied_key, Err(HedgeError::Unauthorized), "{sender}");
+        let denied_provision = update::<Result<HedgeStatus, HedgeError>>(
+            &pic,
+            signer,
+            sender,
+            "provision",
+            Encode!(&ByteBuf::from(sealed.clone())).unwrap(),
+        );
+        assert_eq!(denied_provision, Err(HedgeError::Unauthorized), "{sender}");
+    }
+    let still_awaiting =
+        update::<Result<HedgeStatus, HedgeError>>(&pic, signer, operator, "hedge_status", vec![])
+            .unwrap();
+    assert_eq!(still_awaiting.state, HedgeState::AwaitingSecret);
+    let same_key =
+        update::<Result<ByteBuf, HedgeError>>(&pic, signer, operator, "provisioning_key", vec![])
+            .unwrap();
+    assert_eq!(same_key, provisioning);
     let short = update::<Result<HedgeStatus, HedgeError>>(
         &pic,
         signer,

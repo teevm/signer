@@ -115,14 +115,16 @@ fn key_id() -> VetKDKeyId {
 }
 
 async fn open(derived: FnDsaDerivation) -> Result<(Opened, [u8; 32]), SignError> {
-    let tape = raw_rand()
-        .await
-        .map_err(|err| SignError::Call(err.to_string()))?;
-    let tape: [u8; 32] = tape
-        .as_slice()
-        .try_into()
-        .map_err(|_| SignError::Call(format!("raw_rand returned {} bytes", tape.len())))?;
-    let tape = Zeroizing::new(tape);
+    let raw = Zeroizing::new(
+        raw_rand()
+            .await
+            .map_err(|err| SignError::Call(err.to_string()))?,
+    );
+    let tape32: Result<[u8; 32], _> = raw.as_slice().try_into();
+    let tape = Zeroizing::new(
+        tape32.map_err(|_| SignError::Call(format!("raw_rand returned {} bytes", raw.len())))?,
+    );
+    drop(raw);
     let nonce = signing_nonce(&tape);
     let transport = TransportSecretKey::from_seed(tape.to_vec()).map_err(SignError::Call)?;
     drop(tape);

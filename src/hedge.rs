@@ -405,9 +405,11 @@ fn open_with_current_key(
 }
 
 async fn random_32() -> Result<Zeroizing<[u8; 32]>, HedgeError> {
-    let bytes = raw_rand()
-        .await
-        .map_err(|err| HedgeError::InvalidArgument(format!("raw_rand: {err}")))?;
+    let bytes = Zeroizing::new(
+        raw_rand()
+            .await
+            .map_err(|err| HedgeError::InvalidArgument(format!("raw_rand: {err}")))?,
+    );
     let array: [u8; 32] = bytes.as_slice().try_into().map_err(|_| {
         HedgeError::InvalidArgument(format!("raw_rand returned {} bytes", bytes.len()))
     })?;
